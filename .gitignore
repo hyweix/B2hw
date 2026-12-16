@@ -1,0 +1,15 @@
+# 原始数据与分词后的大数据文件
+data/raw/
+data/tokenized/
+# 训练产物：检查点、日志、图、trace
+runs/
+# 虚拟环境与 Python 缓存
+.venv/
+__pycache__/
+*.pyc
+*.pyo
+# 作业 PDF（非代码）
+*.pdf
+# 本地临时/备份
+*.bak
+*.tmp

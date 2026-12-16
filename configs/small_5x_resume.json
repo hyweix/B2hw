@@ -1,0 +1,37 @@
+{
+  "run_dir": "runs/small_5x",
+  "vocab_size": 10000,
+  "context_length": 256,
+  "d_model": 512,
+  "num_layers": 10,
+  "num_heads": 8,
+  "d_ff": 2048,
+  "rope_theta": 10000.0,
+  "param_count": 52193792,
+  "batch_size": 32,
+  "lr": 0.001,
+  "min_lr": 0.0001,
+  "warmup_steps": 100,
+  "cosine_cycle_steps": 20000,
+  "max_steps": 100000,
+  "grad_clip": 1.0,
+  "weight_decay": 0.01,
+  "betas": [
+    0.9,
+    0.999
+  ],
+  "eps": 1e-08,
+  "train_tokens": "data/tokenized/train_tokens.int32",
+  "val_tokens": "data/tokenized/val_tokens.int32",
+  "max_seconds": 5400,
+  "checkpoint_seconds": [
+    1800,
+    3600,
+    5400
+  ],
+  "log_every": 50,
+  "val_every": 100,
+  "val_batches": 20,
+  "peak_flops": 38000000000000.0,
+  "seed": 1337
+}
