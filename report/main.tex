@@ -85,9 +85,10 @@ Shenzhen, China\\
 \lhead{CSC6052/CSC5051/MDS5110 Final Project}
 
 \begin{abstract}
-I implement the full CS336 Assignment 2 (B2) systems pipeline from scratch: an A1-specification
-byte-level BPE tokenizer, a GPT-2-style Transformer reused from the official A2 reference, and a
-resumable training loop with BF16 mixed precision. Two models---Small (52.2M) and Medium (221.8M)---are
+Drawing on the CS336 course material, I implement a full language-model training and systems
+pipeline from scratch: a byte-level BPE tokenizer built to the course specification, a
+GPT-2-style Transformer adapted from the course reference implementation, and a resumable
+training loop with BF16 mixed precision. Two models---Small (52.2M) and Medium (221.8M)---are
 trained on TinyStoriesV2-GPT4 under matched wall-clock budgets to validation losses of \textbf{1.2115}
 and \textbf{1.3719}. A controlled fresh-data experiment resolves the observed loss plateau as a
 data-repetition bottleneck rather than model saturation. We further complete a systems
@@ -103,13 +104,13 @@ experiment artifacts are available at \url{https://github.com/hyweix/B2hw}.
 %======================================================================
 
 \paragraph{Scope.}
-The project spans A1 (tokenization) and A2 (systems for training Transformer language models),
+The project covers tokenization and the systems for training Transformer language models,
 all built inside a single uv Python 3.11 environment with PyTorch 2.15.0+cu132 on an
-NVIDIA A6000 (49\,GB). We reuse the official cs336\_basics/ reference modules
+NVIDIA A6000 (49\,GB). We reuse the course reference modules
 (model.py, optimizer.py, nn\_utils.py, data.py) without modifying
 their source, and write the tokenizer, training loop, visualization, and profiling scripts ourselves.
 
-\paragraph{Tokenizer (A1).}
+\paragraph{Tokenizer.}
 tokenizer/bpe.py and tokenizer/fast\_bpe.py implement byte-level BPE: GPT-2
 pre-tokenization regex, special-token protection, and batched merge training. The vocabulary has
 10,000 tokens with 9,743 learned merges; round-trip encode/decode verification passes on the corpus.
@@ -296,8 +297,8 @@ preserves accuracy. Table~\ref{tab:prec} shows BF16 nearly halves full-step time
 \toprule
 Size (seq 512, b4) & fp32 ms & bf16 ms & speed-up & bf16 peak \\
 \midrule
-A2-small (768/12/12/3072) & 1,535.3 & 789.4 & 1.95$\times$ & 4.2\,GB \\
-A2-medium (1024/24/16/4096) & 4,733.2 & 2,489.6 & 1.90$\times$ & 12.1\,GB \\
+small (768/12/12/3072) & 1,535.3 & 789.4 & 1.95$\times$ & 4.2\,GB \\
+medium (1024/24/16/4096) & 4,733.2 & 2,489.6 & 1.90$\times$ & 12.1\,GB \\
 \bottomrule
 \end{tabular}
 \caption{Full-step fp32 vs.\ bf16 (flash SDPA), 5 warm-up + 10 steps.}
@@ -355,7 +356,7 @@ $b\cdot s\cdot d_{\mathrm{model}}\cdot4/1024^2$ MiB: 5.0\,MiB at seq 128 and 80.
 The memory-profiling study currently covers the Small-model PyTorch Profiler memory
 timeline and the analytical residual-stream derivation; the xl-model (2560/32/32/10240) forward and
 full-step memory-viz snapshots at seq 128 and 2048, their fp32/bf16 peak-memory comparison, and the
-nsys residual-allocation breakdown remain to be completed. The A2-large full-step timing (batch 4)
+nsys residual-allocation breakdown remain to be completed. The large-model full-step timing (batch 4)
 also exceeds this GPU's memory capacity. All scripts and result directories are in place, so these are direct
 extensions of the reported pipeline.
 
