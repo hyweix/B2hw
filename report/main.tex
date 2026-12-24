@@ -76,11 +76,13 @@ Shenzhen, China\\
 \newcommand{\new}{\marginpar{NEW}}
 
 \iclrfinalcopy
+% Abstract at full body width (override the template quote indentation)
+\renewenvironment{abstract}{\vskip.075in\centerline{\large\sc Abstract}\vspace{0.5ex}}{\par\vskip 1ex}
 
 \begin{document}
 \begin{CJK}{UTF8}{gbsn}
 \maketitle
-\lhead{CS336 Assignment 2 (B2): NLP Final Report}
+\lhead{CSC6052/CSC5051/MDS5110 Final Project}
 
 \begin{abstract}
 I implement the full CS336 Assignment 2 (B2) systems pipeline from scratch: an A1-specification
@@ -88,7 +90,7 @@ byte-level BPE tokenizer, a GPT-2-style Transformer reused from the official A2 
 resumable training loop with BF16 mixed precision. Two models---Small (52.2M) and Medium (221.8M)---are
 trained on TinyStoriesV2-GPT4 under matched wall-clock budgets to validation losses of \textbf{1.2115}
 and \textbf{1.3719}. A controlled fresh-data experiment resolves the observed loss plateau as a
-data-repetition bottleneck rather than model saturation. We further complete the Section 2.1 systems
+data-repetition bottleneck rather than model saturation. We further complete a systems
 study: end-to-end throughput sweeps over sequence length, precision, attention kernel and model size,
 warm-up ablation, and PyTorch Profiler and Nsight Systems kernel-level profiling.
 Matrix multiplications dominate FLOPs yet account for only $\sim$20\% of CUDA kernel time; elementwise
@@ -222,10 +224,10 @@ Subsequently the two models were crossed over onto each other's unseen fresh seg
 data novelty rather than taken as evidence of model saturation.
 
 %======================================================================
-\section{Systems Performance Analysis (A2 \S2.1)}
+\section{Systems Performance Analysis}
 %======================================================================
 
-\paragraph{End-to-end benchmarking (2.1.3).}
+\paragraph{End-to-end benchmarking.}
 scripts/bench\_throughput.py initializes a Transformer from hyperparameters, generates random
 data, runs $w$ warm-up steps plus $n$=10 timed measurement steps with explicit CUDA synchronization
 and a high-resolution timer. We sweep sequence length $\times$ precision $\times$ attention
@@ -270,19 +272,19 @@ large (1280/36/20/5120) & 111.0 & 384.3 & 663.1 & 3,088 \\
 \label{tab:size}
 \end{table}
 
-Warm-up ablation (small 52M, seq 256, BF16, flash) confirms the 2.1.3c caveat: without warm-up,
+Warm-up ablation (small 52M, seq 256, BF16, flash) confirms this caveat: without warm-up,
 forward std is 4.5\,ms versus 0.4--0.6\,ms with 1--5 warm-up steps, while the steady-state mean
 is unchanged. The first iteration carries CUDA kernel and memory-allocation warm-up outliers;
 1--2 warm-up steps already remove most of the variance, and 5 steps further stabilize it.
 
-\paragraph{Mixed precision (2.1.5).}
+\paragraph{Mixed precision.}
 BF16 autocast casts matrix multiplies to BF16 Tensor Cores while keeping reductions and
 accumulations in FP32. Unlike FP16, BF16 shares FP32's dynamic range, so gradients do not underflow
-to zero and normalization/softmax remain numerically stable without loss scaling. For the 2.1.5(a)
+to zero and normalization/softmax remain numerically stable without loss scaling. For the
 toy model under FP16 autocast, parameters and gradients stay FP32, the first linear layer's output and logits
-are FP16, LayerNorm output and the loss are FP32. For 2.1.5(b), LayerNorm's variance
+are FP16, LayerNorm output and the loss are FP32. For LayerNorm, the variance
 reduction is the precision-sensitive part (FP16 can overflow/underflow); BF16's FP32-range exponents
-make this far less critical, and PyTorch keeps the reduction in FP32 regardless. The 2.1.5 accumulation
+make this far less critical, and PyTorch keeps the reduction in FP32 regardless. The accumulation
 exercise (1000$\times$0.01) gives 10.0001 (FP32), 9.9531 (FP16), and 10.0021 (FP16 operand cast up to
 FP32 before summing), confirming that FP16 rounding error accumulates while FP32 accumulation
 preserves accuracy. Table~\ref{tab:prec} shows BF16 nearly halves full-step time at both sizes.
@@ -298,11 +300,11 @@ A2-small (768/12/12/3072) & 1,535.3 & 789.4 & 1.95$\times$ & 4.2\,GB \\
 A2-medium (1024/24/16/4096) & 4,733.2 & 2,489.6 & 1.90$\times$ & 12.1\,GB \\
 \bottomrule
 \end{tabular}
-\caption{2.1.5(c): full-step fp32 vs.\ bf16 (flash SDPA), 5 warm-up + 10 steps.}
+\caption{Full-step fp32 vs.\ bf16 (flash SDPA), 5 warm-up + 10 steps.}
 \label{tab:prec}
 \end{table}
 
-\paragraph{Nsight Systems profiling (2.1.4).}
+\paragraph{Nsight Systems profiling.}
 We annotate the forward, loss, backward, and optimizer-update stages with NVTX ranges and
 profile them with Nsight Systems, then export per-kernel and NVTX summaries for two Table-1
 model sizes at context lengths 256/512/1024:
@@ -325,7 +327,7 @@ medium, b1, s512 & 20.6\% & 0.4\% \\
 \label{tab:nsys}
 \end{table}
 
-Answering 2.1.4(a--e): \textbf{(a)} NVTX forward timings match the end-to-end timer and scale with
+Answering the five sub-questions: \textbf{(a)} NVTX forward timings match the end-to-end timer and scale with
 sequence length and model size. \textbf{(b)} The largest cumulative CUDA kernel is an elementwise
 multiplication kernel (16.0\% of GPU kernel time), not a matrix multiply. \textbf{(c)} Forward time beyond matrix
 multiplication comes from elementwise multiplication, addition and division, tensor copying,
@@ -336,21 +338,21 @@ memory-bound work dominates training. \textbf{(e)} Attention sub-ranges show sof
 126.0\,$\mu$s (68\%) vs.\ the QK$^\top$ GEMM's 17.8\,$\mu$s (9.6\%)---a $\sim$7$\times$ runtime gap
 opposite in direction to their FLOPs, since softmax is memory-bound while GEMM uses Tensor Cores.
 
-\paragraph{PyTorch Profiler and memory (2.1.6).}
+\paragraph{PyTorch Profiler and memory.}
 We profile the latest Small checkpoint (batch 32, seq 256, BF16, 5 warm-up + 3 measured
 steps, with tensor shapes recorded), obtaining peak VRAM 6.70\,GB and a memory timeline. Self CUDA
 time is dominated by elementwise tensor multiplication (23.68\%), batched matrix multiplication
 (20.72\%), and tensor copying (18.59\%), with the AdamW optimizer update accounting for 7.60\%:
 matrix multiplication carries most FLOPs but only $\sim$20\% of CUDA time, so elementwise operators
-and the optimizer are memory-bound. For 2.1.6(d),
-an xl ($d_{\mathrm{model}}{=}2560$) FP32 residual activation at batch 4 is
+and the optimizer are memory-bound. For an xl ($d_{\mathrm{model}}{=}2560$) FP32 residual
+activation at batch 4, the size is
 $b\cdot s\cdot d_{\mathrm{model}}\cdot4/1024^2$ MiB: 5.0\,MiB at seq 128 and 80.0\,MiB at seq 2048.
 
 %======================================================================
 \section{Limitations and Future Work}
 %======================================================================
 
-The memory-profiling study (2.1.6) currently covers the Small-model PyTorch Profiler memory
+The memory-profiling study currently covers the Small-model PyTorch Profiler memory
 timeline and the analytical residual-stream derivation; the xl-model (2560/32/32/10240) forward and
 full-step memory-viz snapshots at seq 128 and 2048, their fp32/bf16 peak-memory comparison, and the
 nsys residual-allocation breakdown remain to be completed. The A2-large full-step timing (batch 4)
