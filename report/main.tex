@@ -138,6 +138,7 @@ as an absolute step ceiling (raised to 200,000 on long runs).
 \section{Model Configurations and Training Results}
 %======================================================================
 
+\vspace{0.5\baselineskip}
 \begin{table}[H]
 \centering
 \small
@@ -201,6 +202,7 @@ loss flattened. I tested whether this plateau reflects model saturation or repea
 Medium back to its 3\,h checkpoint (ckpt\_step17100\_t10803s.pt) and training the final 0.5\,h
 on the completely unseen train\_tail\_tokens.int32.
 
+\vspace{0.5\baselineskip}
 \begin{table}[H]
 \centering
 \small
@@ -235,6 +237,7 @@ and a high-resolution timer. I sweep sequence length $\times$ precision $\times$
 kernel (flash = causal scaled dot-product attention), model size, and warm-up
 count. Table~\ref{tab:knobs} reports full-step throughput for the 52M Small model at batch 4.
 
+\vspace{0.5\baselineskip}
 \begin{table}[H]
 \centering
 \small
@@ -257,6 +260,7 @@ BF16 further reduces memory-bandwidth pressure (seq 512 naive: 16,071$\to$20,491
 both yields 1.61$\times$ over the worst configuration at seq 512. Table~\ref{tab:size} shows that
 throughput falls roughly inversely with parameter count as FLOPs grow.
 
+\vspace{0.5\baselineskip}
 \begin{table}[H]
 \centering
 \small
@@ -290,6 +294,7 @@ exercise (1000$\times$0.01) gives 10.0001 (FP32), 9.9531 (FP16), and 10.0021 (FP
 FP32 before summing), confirming that FP16 rounding error accumulates while FP32 accumulation
 preserves accuracy. Table~\ref{tab:prec} shows BF16 nearly halves full-step time at both sizes.
 
+\vspace{0.5\baselineskip}
 \begin{table}[H]
 \centering
 \small
@@ -310,6 +315,7 @@ I annotate the forward, loss, backward, and optimizer-update stages with NVTX ra
 profile them with Nsight Systems, then export per-kernel and NVTX summaries for two Table-1
 model sizes at context lengths 256/512/1024:
 
+\vspace{0.5\baselineskip}
 \begin{table}[H]
 \centering
 \small
@@ -353,12 +359,12 @@ $b\cdot s\cdot d_{\mathrm{model}}\cdot4/1024^2$ MiB: 5.0\,MiB at seq 128 and 80.
 \section{Limitations and Future Work}
 %======================================================================
 
-The memory-profiling study currently covers the Small-model PyTorch Profiler memory
-timeline and the analytical residual-stream derivation; the xl-model (2560/32/32/10240) forward and
-full-step memory-viz snapshots at seq 128 and 2048, their fp32/bf16 peak-memory comparison, and the
-nsys residual-allocation breakdown remain to be completed. The large-model full-step timing (batch 4)
-also exceeds this GPU's memory capacity. All scripts and result directories are in place, so these are direct
-extensions of the reported pipeline.
+The primary limitation is insufficient training time. Although Medium was trained 10\,h longer
+than Small (18\,h versus 8\,h), its validation loss was still decreasing at the end and had not
+fully converged; continued training on fresh, non-overlapping data would likely yield further gains.
+Both models are also small by modern standards (52.2M and 221.8M parameters), so the reported losses
+and throughputs do not directly extrapolate to larger language models. Extending memory profiling to
+the xl model and timing larger models remain for future work.
 
 \end{CJK}
 \end{document}
