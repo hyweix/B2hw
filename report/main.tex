@@ -91,7 +91,7 @@ GPT-2-style Transformer adapted from the course reference implementation, and a 
 training loop with BF16 mixed precision. Two models---Small (52.2M) and Medium (221.8M)---are
 trained on TinyStoriesV2-GPT4 under matched wall-clock budgets to validation losses of \textbf{1.2115}
 and \textbf{1.3719}. A controlled fresh-data experiment resolves the observed loss plateau as a
-data-repetition bottleneck rather than model saturation. We further complete a systems
+data-repetition bottleneck rather than model saturation. I further complete a systems
 study: end-to-end throughput sweeps over sequence length, precision, attention kernel and model size,
 warm-up ablation, and PyTorch Profiler and Nsight Systems kernel-level profiling.
 Matrix multiplications dominate FLOPs yet account for only $\sim$20\% of CUDA kernel time; elementwise
@@ -106,7 +106,7 @@ experiment artifacts are available at \url{https://github.com/hyweix/B2hw}.
 \paragraph{Scope.}
 The project covers tokenization and the systems for training Transformer language models,
 all built inside a single uv Python 3.11 environment with PyTorch 2.15.0+cu132 on an
-NVIDIA A6000 (49\,GB). We reuse the course reference modules
+NVIDIA A6000 (49\,GB). I reuse the course reference modules
 (model.py, optimizer.py, nn\_utils.py, data.py) without modifying
 their source, and write the tokenizer, training loop, visualization, and profiling scripts ourselves.
 
@@ -197,7 +197,7 @@ the discarded run is excluded from plots and tables.
 %======================================================================
 
 After repeating the initial 2.24\,$\times$10$^8$-token prefix ($\approx$1.9 passes), Small's validation
-loss flattened. We tested whether this plateau reflects model saturation or repeated data by rolling
+loss flattened. I tested whether this plateau reflects model saturation or repeated data by rolling
 Medium back to its 3\,h checkpoint (ckpt\_step17100\_t10803s.pt) and training the final 0.5\,h
 on the completely unseen train\_tail\_tokens.int32.
 
@@ -231,7 +231,7 @@ data novelty rather than taken as evidence of model saturation.
 \paragraph{End-to-end benchmarking.}
 scripts/bench\_throughput.py initializes a Transformer from hyperparameters, generates random
 data, runs $w$ warm-up steps plus $n$=10 timed measurement steps with explicit CUDA synchronization
-and a high-resolution timer. We sweep sequence length $\times$ precision $\times$ attention
+and a high-resolution timer. I sweep sequence length $\times$ precision $\times$ attention
 kernel (flash = causal scaled dot-product attention), model size, and warm-up
 count. Table~\ref{tab:knobs} reports full-step throughput for the 52M Small model at batch 4.
 
@@ -306,7 +306,7 @@ medium (1024/24/16/4096) & 4,733.2 & 2,489.6 & 1.90$\times$ & 12.1\,GB \\
 \end{table}
 
 \paragraph{Nsight Systems profiling.}
-We annotate the forward, loss, backward, and optimizer-update stages with NVTX ranges and
+I annotate the forward, loss, backward, and optimizer-update stages with NVTX ranges and
 profile them with Nsight Systems, then export per-kernel and NVTX summaries for two Table-1
 model sizes at context lengths 256/512/1024:
 
@@ -340,7 +340,7 @@ memory-bound work dominates training. \textbf{(e)} Attention sub-ranges show sof
 opposite in direction to their FLOPs, since softmax is memory-bound while GEMM uses Tensor Cores.
 
 \paragraph{PyTorch Profiler and memory.}
-We profile the latest Small checkpoint (batch 32, seq 256, BF16, 5 warm-up + 3 measured
+I profile the latest Small checkpoint (batch 32, seq 256, BF16, 5 warm-up + 3 measured
 steps, with tensor shapes recorded), obtaining peak VRAM 6.70\,GB and a memory timeline. Self CUDA
 time is dominated by elementwise tensor multiplication (23.68\%), batched matrix multiplication
 (20.72\%), and tensor copying (18.59\%), with the AdamW optimizer update accounting for 7.60\%:
