@@ -109,6 +109,8 @@ def write_tables(results, args, path):
         lines.extend(["## " + title, "", "| " + " | ".join(cols) + " |",
                       "|" + "---|" * len(cols), ""])
         for r in subset:
+            if r.get("oom"):
+                continue
             c = r["config"]
             vals = []
             for col in cols:
@@ -191,10 +193,15 @@ def main():
     for i, spec in enumerate(grid):
         print(f"[{i+1}/{len(grid)}] {spec.get('label')} seq={spec['seq']} {spec['precision']}/{spec['attn']}"
               + (f" warmup={spec['warmup']}" if "warmup" in spec else ""), flush=True)
-        r = run_one(spec, args)
-        results.append(r)
-        print(f"    fwd {r['forward']['mean_ms']:.1f}ms  fwd+bwd {r['forward_backward']['mean_ms']:.1f}ms  "
-              f"full {r['full']['mean_ms']:.1f}ms  {r['full']['tokens_per_sec']:.0f} tok/s", flush=True)
+        try:
+            r = run_one(spec, args)
+            results.append(r)
+            print(f"    fwd {r['forward']['mean_ms']:.1f}ms  fwd+bwd {r['forward_backward']['mean_ms']:.1f}ms  "
+                  f"full {r['full']['mean_ms']:.1f}ms  {r['full']['tokens_per_sec']:.0f} tok/s", flush=True)
+        except torch.OutOfMemoryError as e:
+            torch.cuda.empty_cache()
+            results.append({"config": spec, "oom": True})
+            print("    OOM (skipped): GPU shared with other processes", flush=True)
 
     with open(os.path.join(args.out, "throughput_results.json"), "w") as f:
         json.dump(results, f, indent=2)

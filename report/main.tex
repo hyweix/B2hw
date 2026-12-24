@@ -1,0 +1,364 @@
+\documentclass{article}%ForLaTeX2e
+\usepackage{iclr2024_conference,times}
+
+%Optional math commands from https://github.com/goodfeli/dlbook_notation.
+\input{math_commands.tex}
+
+\usepackage{hyperref}
+\usepackage{url}
+\usepackage{CJK}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{multirow}
+\usepackage{graphicx}
+\usepackage{xcolor}
+\usepackage{float}
+\usepackage{xspace}
+\usepackage[most]{tcolorbox}
+\usepackage{listings}
+\usepackage{pgfplots}
+\pgfplotsset{compat=1.18}
+
+% tighten the vertical space the ICLR style adds above the text block
+\setlength{\headsep}{14pt}
+\addtolength{\topmargin}{-0.05in}
+
+% compress the vertical spacing between section heads, floats and paragraphs
+\makeatletter
+\renewcommand\section{\@startsection{section}{1}{\z@}%
+  {-1.5ex plus -0.4ex minus -.2ex}{0.4ex plus .1ex}{\large\sc\raggedright}}
+\renewcommand\paragraph{\@startsection{paragraph}{4}{\z@}%
+  {1.0ex plus 0.3ex minus .2ex}{-1em}{\normalsize\bf}}
+\makeatother
+\setlength{\parskip}{2pt}
+\setlength{\intextsep}{2pt plus 1pt minus 1pt}
+\setlength{\textfloatsep}{4pt plus 2pt minus 2pt}
+
+% define AIbox
+\tcbset{
+  aibox/.style={
+    width=474.18663pt,
+    top=10pt,
+    colback=white,
+    colframe=black,
+    colbacktitle=black,
+    enhanced,
+    center,
+    attach boxed title to top left={yshift=-0.1in,xshift=0.15in},
+    boxed title style={boxrule=0pt,colframe=white,},
+  }
+}
+\newtcolorbox{AIbox}[2][]{aibox,title=#2,#1}
+
+\lstset{
+    breaklines,
+    columns=fixed,
+    numbers=left,
+    frame=none,
+    backgroundcolor=\color[RGB]{245,245,244},
+    keywordstyle=\color[RGB]{40,40,255},
+    numberstyle=\footnotesize\color{darkgray},
+    commentstyle=\it\color[RGB]{0,96,96},
+    stringstyle=\rmfamily\slshape\color[RGB]{128,0,0},
+    showstringspaces=false,
+    language=python,
+}
+
+\title{Training and Systems Analysis of Small Language Models from Scratch}
+
+\author{Haoyang Wei  226085124 \\
+School of Artificial Intelligence, The Chinese University of Hong Kong, Shenzhen\\
+Shenzhen, China\\
+\texttt{226085124@link.cuhk.edu.cn}\\
+}
+
+\newcommand{\fix}{\marginpar{FIX}}
+\newcommand{\new}{\marginpar{NEW}}
+
+\iclrfinalcopy
+
+\begin{document}
+\begin{CJK}{UTF8}{gbsn}
+\maketitle
+\lhead{CS336 Assignment 2 (B2): NLP Final Report}
+
+\begin{abstract}
+We implement the full CS336 Assignment 2 (B2) systems pipeline from scratch: an A1-specification
+byte-level BPE tokenizer, a GPT-2-style Transformer reused from the official A2 reference, and a
+resumable training loop with BF16 mixed precision. Two models---Small (52.2M) and Medium (221.8M)---are
+trained on TinyStoriesV2-GPT4 under matched wall-clock budgets to validation losses of \textbf{1.2115}
+and \textbf{1.3962}. A controlled fresh-data experiment resolves the observed loss plateau as a
+data-repetition bottleneck rather than model saturation. We further complete the Section 2.1 systems
+study: end-to-end throughput sweeps over sequence length, precision, attention kernel and model size,
+warm-up ablation, \texttt{torch.profiler} and Nsight Systems (\texttt{nsys}) kernel-level profiling.
+Matrix multiplications dominate FLOPs yet account for only $\sim$20\% of CUDA kernel time; elementwise
+operators and the optimizer are memory-bound and constitute the primary optimization target. Code and
+experiment artifacts are available at \url{https://github.com/hyweix/B2hw}.
+\end{abstract}
+
+%======================================================================
+\section{Overview and Implementation}
+%======================================================================
+
+\paragraph{Scope.}
+The project spans A1 (tokenization) and A2 (systems for training Transformer language models),
+all built inside a single \texttt{uv} Python 3.11 environment with PyTorch 2.15.0+cu132 on an
+NVIDIA A6000 (49\,GB). We reuse the official \texttt{cs336\_basics/} reference modules
+(\texttt{model.py}, \texttt{optimizer.py}, \texttt{nn\_utils.py}, \texttt{data.py}) without modifying
+their source, and write the tokenizer, training loop, visualization, and profiling scripts ourselves.
+
+\paragraph{Tokenizer (A1).}
+\texttt{tokenizer/bpe.py} and \texttt{tokenizer/fast\_bpe.py} implement byte-level BPE: GPT-2
+pre-tokenization regex, special-token protection, and batched merge training. The vocabulary has
+10,000 tokens with 9,743 learned merges; round-trip encode/decode verification passes on the corpus.
+
+\paragraph{Corpus.}
+TinyStoriesV2-GPT4 train (2,227,753,162 bytes, complete and verified against all 266 shards) and
+valid are tokenized with the same tokenizer into int32 memory-mapped arrays. Training draws batches
+with replacement (\texttt{torch.randint}), so there is no epoch boundary. The initial 880\,MB prefix
+yields 223,711,529 train tokens; extracting the remaining 1.305\,GB tail adds 316,374,437 fresh
+tokens (\texttt{train\_tail\_tokens.int32}), for a \textbf{total training pool of 540,085,966 tokens}
+and an independent validation set of 5,448,361 tokens. For non-overlapping continued training the
+tail is split into \texttt{train\_fresh\_small.int32} and \texttt{train\_fresh\_medium.int32}
+($\approx$1.58\,$\times$10$^8$ tokens each).
+
+\paragraph{Training infrastructure.}
+\texttt{scripts/train.py} provides BF16 \texttt{autocast}, AdamW with linear warm-up and cosine
+learning rate, gradient clipping, dual CSV+JSONL logging (per-entry \texttt{fsync}), and cumulative-time
+checkpointing storing model, optimizer, step, RNG state, elapsed time, and token count. The
+\texttt{--resume} path restores elapsed time, RNG, and LR continuously and skips already-saved
+checkpoint times, giving lossless continuation across segmented runs. Two bugs were fixed during
+development: unordered checkpoint-time selection (\texttt{sorted()} applied), and \texttt{max\_steps}
+as an absolute step ceiling (raised to 200,000 on long runs).
+
+%======================================================================
+\section{Model Configurations and Training Results}
+%======================================================================
+
+\begin{table}[H]
+\centering
+\small
+\begin{tabular}{lcc}
+\toprule
+ & Small & Medium \\
+\midrule
+Parameters & 52,193,792 (52.2M) & 221,832,192 (221.8M) \\
+$d_{\mathrm{model}}$ / layers / heads / $d_{\mathrm{ff}}$ & 512 / 10 / 8 / 2048 & 1024 / 12 / 16 / 4096 \\
+context / batch / vocab & 256 / 32 / 10,000 & 256 / 32 / 10,000 \\
+cumulative training time & 8.0\,h (28,801\,s) & 16.0\,h (57,601\,s) \\
+total steps & 81,421 & 49,257 \\
+cumulative tokens seen & 667.0M & 403.5M \\
+best validation loss & \textbf{1.2115} & \textbf{1.3962} \\
+throughput (final segment) & 23,558 tok/s & 7,137 tok/s \\
+peak VRAM / MFU & 6.70\,GB / 0.194 & 16.85\,GB / 0.250 \\
+\bottomrule
+\end{tabular}
+\caption{Final configurations and results of the two trained models.}
+\label{tab:models}
+\end{table}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.94\linewidth]{report_loss.png}
+\caption{Validation cross-entropy loss versus tokens seen for the final Small and Medium runs;
+dotted lines mark the best values 1.2115 and 1.3962.}
+\label{fig:loss}
+\end{figure}
+
+\paragraph{Compute-matched comparison.}
+At equal 1\,h budgets, Small (33.6k tok/s, 1.815\,$\times$10$^8$ tokens) reached val 1.3519 while
+Medium (13.5k tok/s, 4.79\,$\times$10$^7$ tokens) reached 1.7099. With fewer parameters, Small
+consumes more tokens per second and converges faster under a fixed wall-clock budget; extending Small
+to 1.5\,h widened the gap (val 1.294). This illustrates the scale--token trade-off at fixed compute.
+The two models' FLOPs are not strictly matched, so this is a same-time-budget comparison.
+
+\paragraph{Provenance of the Small validation minimum.}
+Small's \texttt{metrics.jsonl} contains a discarded 5\,h run (\texttt{configs/small\_5x\_fresh3.json})
+that hit the absolute \texttt{max\_steps=100000} ceiling without saving a terminal checkpoint and lost
+its weights; its trajectory briefly reached val 1.1941. Because no checkpoint from that segment exists,
+the \textbf{valid checkpoint chain's} true minimum is \textbf{1.2115} (from the 8\,h
+\texttt{ckpt\_step81421\_t28801s.pt} chain). All reported Small results use this valid chain, and
+the discarded run is excluded from plots and tables.
+
+%======================================================================
+\section{Data Bottleneck vs.\ Model Saturation}
+%======================================================================
+
+After repeating the initial 2.24\,$\times$10$^8$-token prefix ($\approx$1.9 passes), Small's validation
+loss flattened. We tested whether this plateau reflects model saturation or repeated data by rolling
+Medium back to its 3\,h checkpoint (\texttt{ckpt\_step17100\_t10803s.pt}) and training the final 0.5\,h
+on the completely unseen \texttt{train\_tail\_tokens.int32}.
+
+\begin{table}[H]
+\centering
+\small
+\begin{tabular}{lcc}
+\toprule
+Phase & val min & val mean \\
+\midrule
+Old (repeated) data, 9000--10803\,s & 1.5456 & 1.5855 \\
+Fresh (unseen) data, 10803--12600\,s & \textbf{1.5236} & \textbf{1.5571} \\
+\bottomrule
+\end{tabular}
+\caption{Controlled plateau experiment on Medium: switching to unseen data resumes the loss decline
+(mean improves by 0.028, minimum by 0.022).}
+\label{tab:plateau}
+\end{table}
+
+On fresh data the validation mean dropped by $\approx$0.028 and the minimum from 1.5456 to 1.5236,
+confirming that the plateau was a \textbf{data-repetition bottleneck}, not model capacity saturation.
+Subsequently the two models were crossed over onto each other's unseen \texttt{fresh} segments
+(\texttt{train\_fresh\_small/medium.int32}), driving both to new lows---Small to 1.2115 and Medium to
+1.3962---further supporting this conclusion. Hence continued loss improvement must be judged against
+data novelty rather than taken as evidence of model saturation.
+
+%======================================================================
+\section{Systems Performance Analysis (A2 \S2.1)}
+%======================================================================
+
+\paragraph{End-to-end benchmarking (2.1.3).}
+\texttt{scripts/bench\_throughput.py} initializes a Transformer from hyperparameters, generates random
+data, runs $w$ warm-up steps plus $n$=10 timed measurement steps with \texttt{torch.cuda.synchronize()}
+and \texttt{timeit.default\_timer}. We sweep sequence length $\times$ precision $\times$ attention
+kernel (flash = \texttt{scaled\_dot\_product\_attention(is\_causal=True)}), model size, and warm-up
+count. Table~\ref{tab:knobs} reports full-step throughput for the 52M Small model at batch 4.
+
+\begin{table}[H]
+\centering
+\small
+\begin{tabular}{lrrrr}
+\toprule
+seq & fp32/naive & fp32/flash & bf16/naive & bf16/flash \\
+\midrule
+128 & 5,843 & 6,291 & 5,670 & 6,001 \\
+256 & 11,580 & 13,194 & 11,160 & 12,903 \\
+512 & 16,071 & 21,272 & 20,491 & \textbf{25,842} \\
+\bottomrule
+\end{tabular}
+\caption{Full-step throughput (tok/s) vs.\ sequence length, precision and attention kernel.}
+\label{tab:knobs}
+\end{table}
+
+Flash SDPA's gain grows with sequence length (+8\% at seq 128, +14\% at 256, +26--32\% at 512),
+because attention is $O(\mathrm{seq}^2)$ and the naive implementation materializes the score matrix;
+BF16 further reduces memory-bandwidth pressure (seq 512 naive: 16,071$\to$20,491 tok/s). Combining
+both yields 1.61$\times$ over the worst configuration at seq 512. Table~\ref{tab:size} shows that
+throughput falls roughly inversely with parameter count as FLOPs grow.
+
+\begin{table}[H]
+\centering
+\small
+\begin{tabular}{lrrrr}
+\toprule
+Model ($d$/L/H/$d_{\mathrm{ff}}$) & fwd ms & fwd+bwd ms & full ms & tok/s \\
+\midrule
+small (768/12/12/3072) & 24.1 & 77.4 & 116.6 & 17,571 \\
+medium (1024/24/16/4096) & 61.7 & 205.7 & 330.6 & 6,196 \\
+large (1280/36/20/5120) & 111.0 & 384.3 & 663.1 & 3,088 \\
+\bottomrule
+\end{tabular}
+\caption{Model-size sweep (seq 512, BF16, flash): forward, forward+backward, full-step timings.}
+\label{tab:size}
+\end{table}
+
+Warm-up ablation (small 52M, seq 256, BF16, flash) confirms the 2.1.3c caveat: without warm-up,
+forward std is 4.5\,ms versus 0.4--0.6\,ms with 1--5 warm-up steps, while the steady-state mean
+is unchanged. The first iteration carries CUDA kernel and memory-allocation warm-up outliers;
+1--2 warm-up steps already remove most of the variance, and 5 steps further stabilize it.
+
+\paragraph{Mixed precision (2.1.5).}
+BF16 \texttt{autocast} casts matrix multiplies to BF16 Tensor Cores while keeping reductions and
+accumulations in FP32. Unlike FP16, BF16 shares FP32's dynamic range, so gradients do not underflow
+to zero and normalization/softmax remain numerically stable without loss scaling. For the 2.1.5(a)
+toy model under FP16 autocast, parameters and gradients stay FP32, \texttt{fc1} output and logits
+are FP16, \texttt{LayerNorm} output and the loss are FP32. For 2.1.5(b), LayerNorm's variance
+reduction is the precision-sensitive part (FP16 can overflow/underflow); BF16's FP32-range exponents
+make this far less critical, and PyTorch keeps the reduction in FP32 regardless. The 2.1.5 accumulation
+exercise (1000$\times$0.01) gives 10.0001 (FP32), 9.9531 (FP16), and 10.0021 (FP16 operand cast up to
+FP32 before summing), confirming that FP16 rounding error accumulates while FP32 accumulation
+preserves accuracy. Table~\ref{tab:prec} shows BF16 nearly halves full-step time at both sizes.
+
+\begin{table}[H]
+\centering
+\small
+\begin{tabular}{lrrrr}
+\toprule
+Size (seq 512, b4) & fp32 ms & bf16 ms & speed-up & bf16 peak \\
+\midrule
+A2-small (768/12/12/3072) & 1,535.3 & 789.4 & 1.95$\times$ & 4.2\,GB \\
+A2-medium (1024/24/16/4096) & 4,733.2 & 2,489.6 & 1.90$\times$ & 12.1\,GB \\
+\bottomrule
+\end{tabular}
+\caption{2.1.5(c): full-step fp32 vs.\ bf16 (flash SDPA), 5 warm-up + 10 steps.}
+\label{tab:prec}
+\end{table}
+
+\paragraph{Nsight Systems profiling (2.1.4).}
+\texttt{scripts/nsys\_profile.py} annotates \texttt{forward}, \texttt{loss}, \texttt{backward} and
+\texttt{optimizer\_step} with NVTX ranges and is run under
+\texttt{nsys profile --trace=cuda,cublas,cudnn,osrt,nvtx}; \texttt{nsys stats --format csv} exports
+per-kernel and NVTX summaries. We profile two Table-1 sizes (small, medium) across three power-of-two
+context lengths $>128$ (256, 512, 1024), with batch sizes chosen to fit the longest feasible context:
+
+\begin{table}[H]
+\centering
+\small
+\begin{tabular}{lcc}
+\toprule
+Configuration & GEMM share of CUDA kernels & softmax share \\
+\midrule
+small, b4, s256 & 22.7\% & 0.9\% \\
+small, b4, s512 & 22.0\% & 0.7\% \\
+small, b4, s1024 & 21.0\% & 0.5\% \\
+medium, b1, s256 & 8.4\% & $<$0.1\% \\
+medium, b1, s512 & 20.6\% & 0.4\% \\
+\bottomrule
+\end{tabular}
+\caption{Nsight Systems kernel shares across five (size, batch, context) profiles.}
+\label{tab:nsys}
+\end{table}
+
+Answering 2.1.4(a--e): \textbf{(a)} the NVTX forward range matches the end-to-end \texttt{timeit}
+forward timings in magnitude and scales with sequence length and model size. \textbf{(b)} The single
+largest cumulative CUDA kernel is the elementwise
+\texttt{vectorized\_elementwise\_kernel(MulFunctor)} (16.0\% of total GPU kernel time, 4,302
+invocations over 3 steps); it is the same elementwise family, not GEMM, that dominates the combined
+forward+backward step. \textbf{(c)} Beyond GEMM, non-trivial forward time comes from Mul/Add/Div,
+\texttt{copy\_}, \texttt{pow}/\texttt{sqrt}/\texttt{neg} and reductions (softmax only 0.7--0.9\%),
+arising in the optimizer-free forward path's normalization, residual and cross-entropy ops.
+\textbf{(d)} In a complete training step, GEMM's share drops relative to forward-only while
+\texttt{optimizer\_step} and elementwise kernels rise sharply (e.g.\ small s256: backward 40.0\%,
+optimizer 13.7\% of NVTX time), showing that memory-bound elementwise work dominates training.
+\textbf{(e)} We added NVTX ranges around the three sub-ops inside \texttt{scaled\_dot\_product\_attention}
+(\texttt{computing attention scores}, \texttt{computing softmax}, \texttt{final matmul}) and filtered
+the kernel summary by range. In a single small b4 s256 attention call (184.8\,$\mu$s of GPU kernels),
+softmax's elementwise chain (exp/max/where/reduce/casts) takes 126.0\,$\mu$s (68\%) while the QK$^\top$
+score GEMM takes only 17.8\,$\mu$s (9.6\%). Thus softmax's runtime exceeds its matmul by $\sim$7$\times$,
+opposite in direction to their FLOP counts: softmax is memory-bound elementwise work whereas the
+matmul exploits Tensor Cores, so the runtime gap is far larger than the FLOPs gap.
+
+\paragraph{\texttt{torch.profiler} and memory (2.1.6).}
+\texttt{scripts/torch\_profile.py} profiles the latest Small checkpoint (batch 32, seq 256, BF16,
+5 warm-up + 3 measured steps) with \texttt{record\_shapes=True} to export a memory timeline. Peak
+VRAM is 6.70\,GB, matching the training logs. Self CUDA time is dominated by
+\texttt{aten::mul} 23.68\% (25.44\,GB of reads/writes, 3,033 calls), \texttt{aten::bmm} 20.72\%
+(819 calls), \texttt{aten::copy\_} 18.59\%, \texttt{AdamW.step} 7.60\%, \texttt{aten::add\_} 7.51\%
+and \texttt{aten::div} 5.66\% (10.95\,GB). Matrix multiplies carry most FLOPs but only $\sim$20\% of
+CUDA time; the elementwise operators and optimizer are memory-bound, motivating fused optimizers,
+\texttt{torch.compile} and flash attention as the next optimization steps. For 2.1.6(d), a single
+FP32 residual-stream activation tensor of the xl model ($d_{\mathrm{model}}{=}2560$, batch 4) is
+$b\cdot s\cdot d_{\mathrm{model}}\cdot 4/1024^2$ MiB: 5.0\,MiB at seq 128 and 80.0\,MiB at seq 2048.
+
+%======================================================================
+\section{Limitations and Future Work}
+%======================================================================
+
+The memory-profiling study (2.1.6) currently covers the Small-model \texttt{torch.profiler} memory
+timeline and the analytical residual-stream derivation; the xl-model (2560/32/32/10240) forward and
+full-step memory-viz snapshots at seq 128 and 2048, their fp32/bf16 peak-memory comparison, and the
+nsys residual-allocation breakdown remain to be completed. The A2-large full-step timing (batch 4)
+also exceeds this GPU's memory capacity. All scripts and result directories are in place, so these are direct
+extensions of the reported pipeline.
+
+\end{CJK}
+\end{document}

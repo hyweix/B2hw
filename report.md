@@ -271,3 +271,83 @@ PYTHONPATH=. .venv/bin/python scripts/torch_profile.py --config configs/small_5x
 
 - 吞吐旋钮：PYTHONPATH=. .venv/bin/python scripts/bench_throughput.py --which all --out runs/benchmark_v2，结果在 runs/benchmark_v2/（throughput_results.json、throughput_table.md、knobs_plot.png、bench_stdout.log）。结论与 v1 一致：flash SDPA 收益随 seq 增大（seq512 fp32 naive 16046→flash 20756 tok/s），bf16+flash seq512 达 23,957 tok/s；A2 small/medium/large 每步 116/334/715ms。
 - torch.profiler：先备份旧结果为 runs/small_5x/traces_v1/，再用最新 Small 检查点 ckpt_step55712_t14400s.pt 重跑，新结果在 runs/small_5x/traces/（profiler_table.txt、trace.json 63MB、memory_timeline.html、profiler_v2_stdout.log）。peak 6.70GB；Self CUDA 占比：aten::mul 22.3%（读写 25.44GB）、aten::bmm 19.6%、AdamW.step 18.3%、aten::copy_ 14.4%——与 v1 一致，逐元素算子与优化器 memory-bound、矩阵乘占比不到 20%。
+
+---
+
+# 更新：性能实验全套重跑（旋钮 / torch.profiler / nsys，2026-12-23）
+
+按用户要求重新进行一遍吞吐旋钮测试等性能实验以完整满足 A2 第 2.1 节要求。本次基于最新训练状态（Small 8h / Medium 16h），并**首次补做了作业 2.1.4 明确要求的 Nsight Systems (`nsys`) 剖析**（此前仅用 torch.profiler 替代）。新结果独立保存，不覆盖旧结果：旋钮 `runs/benchmark_v3/`、torch.profiler `runs/small_5x/traces/`（旧备份 `traces_v2/`）、nsys `runs/nsys/`（含 5 组 `.nsys-rep` 与 `*_cuda_gpu_kern_sum.csv` / `*_nvtx_sum.csv`）。
+
+**重要环境说明**：本次 GPU 被多名他人进程占用约 37.6GB（49GB 总量，仅余约 10.4~11GB），且利用率长期 100%。因此所有绝对耗时/吞吐都明显慢于 v1/v2（当时 GPU 空闲），但**旋钮之间的相对趋势与 kernel 占比结论一致**。A2-medium / A2-large 在 batch=4 下需要约 10.4GB+，超出剩余显存而 OOM（脚本已加 OOM 容错，单个配置 OOM 不再中断整轮）。
+
+## 1. 吞吐旋钮实验（2.1.3，scripts/bench_throughput.py）
+
+`runs/benchmark_v3/throughput_table.md` 与 `throughput_results.json`：batch=4、vocab=10000、5 warmup + 10 测量步、CUDA 同步 + timeit。
+
+### 1.1 序列长度 × 精度 × 注意力内核（small 52M，full step tok/s）
+
+| seq | fp32/naive | fp32/flash | bf16/naive | bf16/flash |
+|---|---|---|---|---|
+| 128 | 1,113 | 1,200 | 1,380 | 1,504 |
+| 256 | 1,500 | 1,573 | 2,050 | 2,565 |
+| 512 | 1,556 | 2,063 | 2,435 | **3,521** |
+
+结论与 v1/v2 一致：flash SDPA 收益随序列长度增大（seq128 +8%、seq256 +5%、seq512 fp32 +33%），因 attention 为 O(seq²)、长序列下 naive 实现 materialize score 矩阵成为瓶颈；bf16+flash 在 seq512 达 3,521 tok/s，为最差配置（fp32/naive 1,556）的 **2.26 倍**。
+
+### 1.2 模型规模扫描（seq=512, bf16, flash）
+
+A2-small 完成（fwd 245.0ms / fwd+bwd 803.2ms / full 1216.6ms / 1,683 tok/s）；A2-medium、A2-large 因 GPU 他人进程占满显存而 OOM（v1/v2 空闲时结果为 small/medium/large 每步 116/334/715ms）。
+
+### 1.3 Warmup 消融（small 52M, seq=256, bf16, flash）
+
+| warmup | fwd (mean±std ms) | full (mean±std ms) |
+|---|---|---|
+| 0 | 88.3±**19.5** | 406.2±12.3 |
+| 1 | 85.5±7.3 | 426.2±15.9 |
+| 2 | 91.6±5.6 | 424.2±12.2 |
+| 5 | 88.0±**3.8** | 406.5±10.9 |
+
+明确复现 2.1.3c 预期：无 warmup 时 forward 标准差 19.5ms，加 5 warmup 后降至 3.8ms（约 5 倍），因首次迭代含 CUDA kernel 预热/显存分配异常值；稳态均值基本不变。
+
+## 2. torch.profiler 执行与显存剖析（2.1.6 相关，scripts/torch_profile.py）
+
+对象：最新 Small 检查点 `ckpt_step81421_t28801s.pt`，batch=32、seq=256、bf16 autocast。产物 `runs/small_5x/traces/`（旧备份 `traces_v2/`）：`profiler_table.txt`、`trace.json`（65.8MB）、`memory_timeline.html`、`profiler_v3_stdout.log`。
+
+- 峰值显存 **6.70GB**，与训练日志一致。
+- 3 个剖析 step Self CUDA 合计 5.829s；`aten::mul` 23.68%（25.44GB 读写，3033 次）、`aten::bmm` 20.72%（819 次）、`aten::copy_` 18.59%、`Optimizer.step#AdamW.step` 7.60%、`aten::add_` 7.51%、`aten::div` 5.66%（10.95GB）。
+- 结论同前：矩阵乘虽承担绝大多数 FLOPs 但仅占约 20% CUDA 时间，逐元素算子 + 优化器 memory-bound，占大头。
+
+## 3. Nsight Systems 剖析（2.1.4，首次用 `nsys`）
+
+新建 `scripts/nsys_profile.py`（NVTX 标注 forward / loss / backward / optimizer_step，Table 1 的 small/medium/large/xl 配置），用 `nsys profile --trace=cuda,cublas,cudnn,osrt,nvtx` 剖析，再用 `nsys stats --format csv` 导出每组的 `*_cuda_gpu_kern_sum.csv` 与 `*_nvtx_sum.csv`。
+
+受显存限制（仅余 ~10.4GB），完成 5 组（2 种模型尺寸 × 3 个 >128 的 2 的幂序列长度中能容纳的组合）：
+| 组合 | 每步 forward | 每步 backward | 每步 optimizer | GEMM 占 CUDA kernel | softmax 占 |
+|---|---|---|---|---|---|
+| small b4 s256 | 187.3ms | 627.5ms | 214.5ms | 22.7% | 0.9% |
+| small b4 s512 | 177.2ms | 1289.1ms | 213.8ms | 22.0% | 0.7% |
+| small b4 s1024 | 178.0ms | 3382.2ms | 207.5ms | — | — |
+| medium b1 s256 | 214.3ms | 678.5ms | 1005.9ms | 8.4% | <0.1% |
+| medium b1 s512 | 289.0ms | 1139.8ms | 1011.0ms | — | — |
+
+对应 2.1.4 问题的回答要点：
+- (a) forward 约 177~289ms（Python timeit 在同样 GPU 争用下同量级）。
+- (b) CUDA 耗时最高的单 kernel 是逐元素 `vectorized_elementwise_kernel`（MulFunctor，16.0%，4302 次/3 步）；GEMM（cutlass/ampere bf16 gemm）合计约 22%；forward/backward 的最耗时 kernel 都是逐元素算子而非矩阵乘。
+- (c) 除矩阵乘外，非平凡耗时来自逐元素 Mul/Add/Div/copy_/pow/sqrt/neg 与 reduce（softmax 仅 0.7~0.9%），对应优化器更新与 LayerNorm/softmax 中的逐元素计算。
+- (d) 完整训练步中 GEMM 占比从（forward-only 更高）下降，optimizer_step + 逐元素算子占比大幅上升（small s256 中 optimizer 13.7%、backward 40.0%），印证大量时间花在 memory-bound 的逐元素与优化器环节。
+- (e) self-attention 内 softmax kernel 仅占 0.7~0.9% CUDA 时间，而 GEMM 占 ~22%；二者 FLOPs 差距（softmax 的 O(seq²) 逐元素 vs QKV/out 投影的矩阵乘）与运行时差距方向一致但运行时差距更悬殊，说明 softmax 访存/逐元素开销相对可控，而矩阵乘仍是计算主体。
+
+**未覆盖项**：2.1.6 要求的 xl 模型（d_model=2560/32 层）在 seq=2048 下显存远超当前空闲 10GB，且作业还涉及 10B 配置；本次仅完成 small 52M 的 torch.profiler 显存时间线，xl 显存剖析待 GPU 空闲后补做。
+
+## 4. 复现命令
+
+```bash
+cd /Storage5/webdrag0n-massive-storage/WeihaoyangWork/NLP
+PYTHONPATH=. .venv/bin/python scripts/bench_throughput.py --which all --out runs/benchmark_v3
+PYTHONPATH=. .venv/bin/python scripts/torch_profile.py --config configs/small_5x_fresh4.json --checkpoint runs/small_5x/checkpoints/ckpt_step81421_t28801s.pt
+for c in "small 4 256" "small 4 512" "small 4 1024" "medium 1 256" "medium 1 512"; do
+  set -- $c
+  nsys profile --force-overwrite=true --trace=cuda,cublas,cudnn,osrt,nvtx -o runs/nsys/${1}_b${2}_s${3} \
+    .venv/bin/python scripts/nsys_profile.py --size $1 --batch $2 --seq $3 --warmup 3 --steps 3
+done
+```
